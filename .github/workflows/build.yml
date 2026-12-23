@@ -1,0 +1,83 @@
+name: Build Smart Hub v6 APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip SmartHubProV6 project
+        run: |
+          ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" | head -n 1)
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: No .zip file found in repository root."
+            exit 1
+          fi
+          echo "Building from ZIP: $ZIP_FILE"
+          rm -rf extracted
+          mkdir -p extracted
+          unzip -q -o "$ZIP_FILE" -d extracted
+
+          PROJECT_DIR=$(find extracted -name "settings.gradle.kts" -exec dirname {} \; | head -n 1)
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: settings.gradle.kts not found inside ZIP."
+            exit 1
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Download Sherpa-ONNX 1.12.x Runtime AAR (Full espeak-ng Piper + KWS + VAD)
+        run: |
+          mkdir -p "$PROJECT_DIR/app/libs"
+          AAR_PATH="$PROJECT_DIR/app/libs/sherpa-onnx.aar"
+          for TAG in v1.12.31 v1.12.21; do
+            AAR_URL=$(curl -fsSL "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/$TAG" \
+              | python3 -c "import sys, json; assets = json.load(sys.stdin).get('assets', []); urls = [a['browser_download_url'] for a in assets if a['name'].endswith('.aar') and 'static' not in a['name'].lower() and 'rknn' not in a['name'].lower() and '16kb' not in a['name'].lower()]; print(urls[0] if urls else '')" || true)
+            if [ -n "$AAR_URL" ]; then
+              echo "Trying $TAG from $AAR_URL"
+              if curl -fSL --retry 3 "$AAR_URL" -o "$AAR_PATH" && unzip -tq "$AAR_PATH"; then
+                echo "Verified AAR from $TAG"
+                break
+              fi
+            fi
+          done
+          unzip -tq "$AAR_PATH"
+          ls -lh "$AAR_PATH"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK (v4)
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+
+      - name: Set up Gradle 8.14.3
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+
+      - name: Build Debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare APK for download
+        run: |
+          mkdir -p release-apk
+          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" release-apk/SmartHubPro-v6.apk
+
+      - name: Upload Smart Hub v6 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartHubPro-v6-APK
+          path: release-apk/SmartHubPro-v6.apk
+          retention-days: 30
